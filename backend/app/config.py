@@ -16,7 +16,7 @@ class Settings(BaseSettings):
 
     SUPABASE_URL: str = ""
     SUPABASE_SERVICE_ROLE_KEY: str = ""
-    SUPABASE_BUCKET: str = "po-documents"
+    SUPABASE_BUCKET: str = "po_documents"
 
     ENABLE_OCR: bool = False
     MAX_UPLOAD_BYTES: int = 5 * 1024 * 1024  # 5 MB
