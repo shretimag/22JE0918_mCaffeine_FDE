@@ -52,6 +52,8 @@ export default function PODetailPage() {
   const [deciding, setDeciding] = useState(false);
   const [rejectRemark, setRejectRemark] = useState("");
   const [showRejectBox, setShowRejectBox] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const syncFormFromPO = useCallback((data: PODetail) => {
     setPoNumber(data.po_number || "");
@@ -223,6 +225,24 @@ export default function PODetailPage() {
     }
   }
 
+  async function handleDeletePO() {
+    if (!po) return;
+    setBannerMessage(null);
+    setDeleting(true);
+    try {
+      await api.deletePO(po.id);
+      router.push("/");
+    } catch (err) {
+      setBannerMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to delete Purchase Order.",
+      });
+      setConfirmDelete(false);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   async function handleOpenPdf() {
     if (!po) return;
     try {
@@ -291,19 +311,9 @@ export default function PODetailPage() {
 
   const isOwner = user.id === po.created_by;
   const isEditable = isOwner && (po.status === "DRAFT" || po.status === "REJECTED");
+  const canDelete = isOwner && po.status === "DRAFT";
   const canDecide = user.is_approver && po.status === "SUBMITTED" && !isOwner;
   const isSelfSubmitted = user.is_approver && po.status === "SUBMITTED" && isOwner;
-
-  // Merge server validation issues + any immediate save conflict issues
-  const allIssues: ValidationIssue[] = [...po.validation.errors];
-  for (const extra of extraIssues) {
-    if (!allIssues.some((e) => e.field === extra.field && e.code === extra.code)) {
-      allIssues.push(extra);
-    }
-  }
-
-  const hasFieldError = (fieldPrefix: string) =>
-    allIssues.some((issue) => issue.field === fieldPrefix || issue.field.startsWith(`${fieldPrefix}.`));
 
   // Live preview sum of current editable rows
   const liveCalculatedPaise = isEditable
@@ -313,6 +323,124 @@ export default function PODetailPage() {
   const liveDocTotalPaise = isEditable
     ? parseINRInputToPaise(docTotalInput)
     : po.document_total_paise;
+
+  // Compute live validation issues so Validate & Submit disables immediately on any error
+  // and re-enables as soon as the user fixes the highlighted fields.
+  const liveIssues: ValidationIssue[] = [];
+  if (isEditable) {
+    const cleanPoNum = poNumber.trim();
+    if (!cleanPoNum) {
+      liveIssues.push({
+        field: "po_number",
+        code: "REQUIRED_FIELD",
+        message: "PO Number is required.",
+      });
+    } else if (/\(DUP-[A-Z0-9]+\)$/i.test(cleanPoNum)) {
+      liveIssues.push({
+        field: "po_number",
+        code: "DUPLICATE_PO",
+        message: "Extracted PO number already exists in the system. Enter a unique PO Number.",
+      });
+    }
+
+    if (!poDate.trim()) {
+      liveIssues.push({
+        field: "po_date",
+        code: "REQUIRED_FIELD",
+        message: "PO Date is required.",
+      });
+    }
+
+    if (!vendorName.trim()) {
+      liveIssues.push({
+        field: "vendor_name",
+        code: "REQUIRED_FIELD",
+        message: "Vendor Name is required.",
+      });
+    }
+
+    if (liveDocTotalPaise === null || liveDocTotalPaise <= 0) {
+      liveIssues.push({
+        field: "document_total_paise",
+        code: "REQUIRED_FIELD",
+        message: "Printed PO Total must be greater than ₹0.00.",
+      });
+    }
+
+    if (rows.length === 0) {
+      liveIssues.push({
+        field: "line_items",
+        code: "NO_LINE_ITEMS",
+        message: "Line items not checked — add at least one line item.",
+      });
+    } else {
+      rows.forEach((r, idx) => {
+        const q = Number(r.quantity.replace(/,/g, "").trim());
+        const unitPaise = parseINRInputToPaise(r.unitPrice);
+        const linePaise = parseINRInputToPaise(r.lineTotal);
+
+        if (!Number.isFinite(q) || q <= 0) {
+          liveIssues.push({
+            field: `line_items.${idx}.quantity`,
+            code: "INVALID_QUANTITY",
+            message: `Row ${idx + 1}: Quantity must be greater than 0.`,
+          });
+        }
+        if (unitPaise === null || unitPaise <= 0) {
+          liveIssues.push({
+            field: `line_items.${idx}.unit_price_paise`,
+            code: "INVALID_UNIT_PRICE",
+            message: `Row ${idx + 1}: Unit price must be greater than ₹0.00.`,
+          });
+        }
+        if (linePaise === null || linePaise <= 0) {
+          liveIssues.push({
+            field: `line_items.${idx}.line_total_paise`,
+            code: "INVALID_LINE_TOTAL",
+            message: `Row ${idx + 1}: Line total must be greater than ₹0.00.`,
+          });
+        } else if (Number.isFinite(q) && q > 0 && unitPaise !== null && unitPaise > 0) {
+          const expectedPaise = Math.round(q * unitPaise);
+          if (Math.abs(expectedPaise - linePaise) > 100) {
+            liveIssues.push({
+              field: `line_items.${idx}.line_total_paise`,
+              code: "LINE_MATH_MISMATCH",
+              message: `Row ${idx + 1}: Qty × Unit Price (${formatPaiseToINR(expectedPaise)}) does not match Line Total (${formatPaiseToINR(linePaise)}).`,
+            });
+          }
+        }
+      });
+
+      if (
+        liveDocTotalPaise !== null &&
+        liveDocTotalPaise > 0 &&
+        Math.abs(liveCalculatedPaise - liveDocTotalPaise) > 100
+      ) {
+        liveIssues.push({
+          field: "document_total_paise",
+          code: "PO_MATH_MISMATCH",
+          message: `Calculated line items sum (${formatPaiseToINR(liveCalculatedPaise)}) does not match printed PO total (${formatPaiseToINR(liveDocTotalPaise)}).`,
+        });
+      }
+    }
+  } else {
+    liveIssues.push(...po.validation.errors);
+  }
+
+  const allIssues: ValidationIssue[] = [...liveIssues];
+  for (const extra of extraIssues) {
+    if (extra.code === "DUPLICATE_PO" && poNumber.trim() !== po.po_number) {
+      continue;
+    }
+    if (!allIssues.some((e) => e.field === extra.field && e.code === extra.code)) {
+      allIssues.push(extra);
+    }
+  }
+
+  const hasValidationErrors = allIssues.length > 0;
+
+  const hasFieldError = (fieldPrefix: string) =>
+    allIssues.some((issue) => issue.field === fieldPrefix || issue.field.startsWith(`${fieldPrefix}.`));
 
   const latestRejection = [...po.audit_logs]
     .reverse()
@@ -350,7 +478,7 @@ export default function PODetailPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             {po.has_pdf && (
               <button
                 type="button"
@@ -359,6 +487,36 @@ export default function PODetailPage() {
               >
                 View Original PDF ↗
               </button>
+            )}
+            {canDelete && !confirmDelete && (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="rounded-lg border border-rose-300 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+              >
+                Delete Request
+              </button>
+            )}
+            {canDelete && confirmDelete && (
+              <div className="flex items-center gap-2 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5">
+                <span className="text-xs font-semibold text-rose-900">Delete draft?</span>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleDeletePO}
+                  className="rounded bg-rose-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                >
+                  {deleting ? "Deleting..." : "Confirm"}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setConfirmDelete(false)}
+                  className="rounded px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200/70"
+                >
+                  Cancel
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -787,9 +945,14 @@ export default function PODetailPage() {
                 </button>
                 <button
                   type="button"
-                  disabled={saving || submitting}
+                  disabled={saving || submitting || hasValidationErrors}
+                  title={
+                    hasValidationErrors
+                      ? "Resolve all highlighted validation errors before submitting"
+                      : "Validate and submit Purchase Order for Finance approval"
+                  }
                   onClick={handleSaveAndSubmit}
-                  className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                  className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
                 >
                   {submitting ? "Validating & Submitting..." : "Validate & Submit"}
                 </button>

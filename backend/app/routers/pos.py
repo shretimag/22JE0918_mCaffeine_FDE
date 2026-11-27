@@ -21,14 +21,14 @@ from app.schemas import (
 )
 from app.security import get_current_user, require_approver, require_creator
 from app.services.pdf_extractor import extract_po_from_pdf
-from app.services.validator import validate_po_data
+from app.services.validator import normalize_po_number_for_check, validate_po_data
 from app.services.workflow import (
     append_audit_log,
     transition_approve_po,
     transition_reject_po,
     transition_submit_po,
 )
-from app.storage import generate_signed_pdf_url, upload_pdf_to_storage
+from app.storage import delete_pdf_from_storage, generate_signed_pdf_url, upload_pdf_to_storage
 
 router = APIRouter(prefix="/api/pos", tags=["purchase-orders"])
 
@@ -86,7 +86,7 @@ async def _serialize_po_detail(
     if warning is None and po.extraction_method == "unreadable" and po.status == "DRAFT":
         warning = UNREADABLE_WARNING
 
-    display_po_num = "" if po.po_number.startswith("DRAFT-UNASSIGNED-") else po.po_number
+    display_po_num = normalize_po_number_for_check(po.po_number)
 
     return PODetailOut(
         id=po.id,
@@ -178,8 +178,8 @@ async def upload_po_pdf(
         if existing_res.scalar_one_or_none() is None:
             final_po_num = extracted_po_num
         else:
-            final_po_num = f"{extracted_po_num} (DUP-{uuid.uuid4().hex[:4].upper()})"
-            duplicate_note = f"Extracted PO number '{extracted_po_num}' already exists in the system."
+            final_po_num = f"{extracted_po_num}__DUP__{uuid.uuid4().hex[:4].upper()}"
+            duplicate_note = "PO number already exists."
 
     calc_total = sum(item.line_total_paise for item in extracted.line_items)
     po = PurchaseOrder(
@@ -249,7 +249,7 @@ async def list_pos(
     return [
         POSummaryOut(
             id=p.id,
-            po_number="" if p.po_number.startswith("DRAFT-UNASSIGNED-") else p.po_number,
+            po_number=normalize_po_number_for_check(p.po_number),
             po_date=p.po_date,
             vendor_name=p.vendor_name,
             document_total_paise=p.document_total_paise,
@@ -403,3 +403,29 @@ async def get_po_pdf_url(
 
     signed_url = await generate_signed_pdf_url(po.pdf_storage_path, expires_in=300)
     return {"url": signed_url, "expires_in_seconds": 300}
+
+
+@router.delete("/{po_id}")
+async def delete_po(
+    po_id: uuid.UUID,
+    user: User = Depends(require_creator),
+    db: AsyncSession = Depends(get_db),
+):
+    po = await _load_po_with_relations(db, po_id)
+    if not po or po.created_by != user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Purchase order not found.")
+
+    if po.status != "DRAFT":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only DRAFT Purchase Orders can be deleted.",
+        )
+
+    storage_path = po.pdf_storage_path
+    await db.delete(po)
+    await db.commit()
+
+    if storage_path:
+        await delete_pdf_from_storage(storage_path)
+
+    return {"status": "deleted", "id": str(po_id)}

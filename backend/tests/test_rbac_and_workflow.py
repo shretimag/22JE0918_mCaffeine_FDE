@@ -110,3 +110,44 @@ async def test_full_reject_resubmit_approve_and_conflict_guards(client: AsyncCli
 
     app2 = await client.post(f"/api/pos/{po_id}/approve")
     assert app2.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_creator_delete_draft_only_rules(client: AsyncClient):
+    await client.post("/api/auth/login", json={"username": "creator1", "password": "Password@123"})
+    draft_id = (await client.post("/api/pos/manual")).json()["id"]
+
+    submitted_id = (await client.post("/api/pos/manual")).json()["id"]
+    await client.put(
+        f"/api/pos/{submitted_id}",
+        json={
+            "po_number": "PO-2026-DEL-SUBMITTED",
+            "po_date": "2026-11-18",
+            "vendor_name": "ABC Industries",
+            "document_total_paise": 10000,
+            "line_items": [
+                {
+                    "sku": "MC-001",
+                    "description": "Body Wash",
+                    "quantity": 1,
+                    "unit_price_paise": 10000,
+                    "line_total_paise": 10000,
+                }
+            ],
+        },
+    )
+    assert (await client.post(f"/api/pos/{submitted_id}/submit")).status_code == 200
+
+    # creator2 cannot delete creator1's draft -> 404
+    await client.post("/api/auth/login", json={"username": "creator2", "password": "Password@123"})
+    assert (await client.delete(f"/api/pos/{draft_id}")).status_code == 404
+
+    # approver1 (not a creator) cannot delete -> 403
+    await client.post("/api/auth/login", json={"username": "approver1", "password": "Password@123"})
+    assert (await client.delete(f"/api/pos/{draft_id}")).status_code == 403
+
+    # creator1 cannot delete SUBMITTED PO -> 409, but CAN delete DRAFT PO -> 200
+    await client.post("/api/auth/login", json={"username": "creator1", "password": "Password@123"})
+    assert (await client.delete(f"/api/pos/{submitted_id}")).status_code == 409
+    assert (await client.delete(f"/api/pos/{draft_id}")).status_code == 200
+    assert (await client.get(f"/api/pos/{draft_id}")).status_code == 404

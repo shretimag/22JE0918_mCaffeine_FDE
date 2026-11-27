@@ -82,3 +82,24 @@ async def generate_signed_pdf_url(storage_path: str, expires_in: int = 300) -> s
         if not signed_path.startswith("/storage/v1"):
             signed_path = f"/storage/v1{signed_path}"
         return f"{base_url}{signed_path}"
+
+
+async def delete_pdf_from_storage(storage_path: str) -> None:
+    if not storage_path or storage_path.startswith("local-mock/"):
+        return
+    base_url = _canonical_supabase_url()
+    service_key = settings.SUPABASE_SERVICE_ROLE_KEY.strip()
+    bucket = settings.SUPABASE_BUCKET.strip()
+    if not base_url or not service_key:
+        return
+
+    delete_url = f"{base_url}/storage/v1/object/{bucket}/{storage_path}"
+    headers = {
+        "Authorization": f"Bearer {service_key}",
+        "apikey": service_key,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            await client.delete(delete_url, headers=headers)
+    except Exception as exc:
+        logger.warning("Best-effort storage delete failed for %s: %s", storage_path, str(exc))
