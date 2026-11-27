@@ -2,46 +2,54 @@ from __future__ import annotations
 import logging
 import uuid
 import httpx
+from fastapi import HTTPException
 from app.config import settings
 
 logger = logging.getLogger("mcaffeine_po.storage")
 
 
 async def upload_pdf_to_storage(file_bytes: bytes, original_filename: str) -> str:
-    """Uploads PDF bytes to Supabase private bucket and returns the object storage key."""
-    safe_ext = ".pdf"
-    object_key = f"pos/{uuid.uuid4().hex}{safe_ext}"
+    object_key = f"pos/{uuid.uuid4().hex}.pdf"
+    base_url = settings.SUPABASE_URL.strip().rstrip("/")
+    service_key = settings.SUPABASE_SERVICE_ROLE_KEY.strip()
+    bucket = settings.SUPABASE_BUCKET.strip()
 
-    if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
+    if not base_url or not service_key:
         logger.warning("Supabase credentials not configured; returning virtual storage path.")
         return f"local-mock/{object_key}"
 
-    upload_url = f"{settings.SUPABASE_URL}/storage/v1/object/{settings.SUPABASE_BUCKET}/{object_key}"
+    upload_url = f"{base_url}/storage/v1/object/{bucket}/{object_key}"
     headers = {
-        "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-        "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
+        "Authorization": f"Bearer {service_key}",
+        "apikey": service_key,
         "Content-Type": "application/pdf",
         "x-upsert": "true",
     }
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=25.0) as client:
         resp = await client.post(upload_url, content=file_bytes, headers=headers)
         if resp.status_code not in (200, 201):
             logger.error("Supabase upload failed (%s): %s", resp.status_code, resp.text)
-            raise RuntimeError("Failed to store PDF document in object storage.")
+            raise HTTPException(
+                status_code=502,
+                detail=f"Supabase upload failed ({resp.status_code}) for bucket '{bucket}': {resp.text[:180]}",
+            )
 
     return object_key
 
 
 async def generate_signed_pdf_url(storage_path: str, expires_in: int = 300) -> str:
-    """Generates a time-limited signed URL (default 5 minutes) for a private bucket object."""
-    if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_ROLE_KEY:
+    base_url = settings.SUPABASE_URL.strip().rstrip("/")
+    service_key = settings.SUPABASE_SERVICE_ROLE_KEY.strip()
+    bucket = settings.SUPABASE_BUCKET.strip()
+
+    if not base_url or not service_key:
         return f"https://example.invalid/mock-signed/{storage_path}?expires={expires_in}"
 
-    sign_url = f"{settings.SUPABASE_URL}/storage/v1/object/sign/{settings.SUPABASE_BUCKET}/{storage_path}"
+    sign_url = f"{base_url}/storage/v1/object/sign/{bucket}/{storage_path}"
     headers = {
-        "Authorization": f"Bearer {settings.SUPABASE_SERVICE_ROLE_KEY}",
-        "apikey": settings.SUPABASE_SERVICE_ROLE_KEY,
+        "Authorization": f"Bearer {service_key}",
+        "apikey": service_key,
         "Content-Type": "application/json",
     }
 
@@ -49,7 +57,10 @@ async def generate_signed_pdf_url(storage_path: str, expires_in: int = 300) -> s
         resp = await client.post(sign_url, json={"expiresIn": expires_in}, headers=headers)
         if resp.status_code != 200:
             logger.error("Supabase sign URL failed (%s): %s", resp.status_code, resp.text)
-            raise RuntimeError("Failed to generate signed URL for PDF document.")
+            raise HTTPException(
+                status_code=502,
+                detail=f"Supabase signed URL failed ({resp.status_code}): {resp.text[:180]}",
+            )
 
         data = resp.json()
         signed_path = data.get("signedURL") or data.get("signedUrl") or ""
@@ -59,4 +70,4 @@ async def generate_signed_pdf_url(storage_path: str, expires_in: int = 300) -> s
             signed_path = f"/{signed_path}"
         if not signed_path.startswith("/storage/v1"):
             signed_path = f"/storage/v1{signed_path}"
-        return f"{settings.SUPABASE_URL}{signed_path}"
+        return f"{base_url}{signed_path}"

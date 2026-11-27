@@ -20,6 +20,25 @@ app = FastAPI(
     redoc_url=None,
 )
 
+
+@app.middleware("http")
+async def catch_exceptions_middleware(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except Exception as exc:
+        logger.error(
+            "Unhandled exception on %s %s: %s\n%s",
+            request.method,
+            request.url.path,
+            str(exc),
+            traceback.format_exc(),
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"Server error ({type(exc).__name__}): {str(exc)}"},
+        )
+
+
 clean_frontend = settings.FRONTEND_URL.strip().rstrip("/")
 allowed_origins = list({clean_frontend, "http://localhost:3000"})
 
@@ -31,21 +50,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.exception_handler(Exception)
-async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(
-        "Unhandled exception on %s %s: %s\n%s",
-        request.method,
-        request.url.path,
-        str(exc),
-        traceback.format_exc(),
-    )
-    return JSONResponse(
-        status_code=500,
-        content={"detail": "An unexpected internal error occurred. Please try again."},
-    )
 
 
 @app.get("/")
