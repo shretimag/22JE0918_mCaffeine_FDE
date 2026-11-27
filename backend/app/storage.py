@@ -1,5 +1,6 @@
 from __future__ import annotations
 import logging
+import re
 import uuid
 import httpx
 from fastapi import HTTPException
@@ -8,9 +9,19 @@ from app.config import settings
 logger = logging.getLogger("mcaffeine_po.storage")
 
 
+def _canonical_supabase_url() -> str:
+    raw = settings.SUPABASE_URL.strip().rstrip("/")
+    if not raw:
+        return ""
+    match = re.search(r"https?://([a-z0-9-]+)(?:\.storage)?\.supabase\.co", raw, re.IGNORECASE)
+    if match:
+        return f"https://{match.group(1)}.supabase.co"
+    return raw
+
+
 async def upload_pdf_to_storage(file_bytes: bytes, original_filename: str) -> str:
     object_key = f"pos/{uuid.uuid4().hex}.pdf"
-    base_url = settings.SUPABASE_URL.strip().rstrip("/")
+    base_url = _canonical_supabase_url()
     service_key = settings.SUPABASE_SERVICE_ROLE_KEY.strip()
     bucket = settings.SUPABASE_BUCKET.strip()
 
@@ -29,17 +40,17 @@ async def upload_pdf_to_storage(file_bytes: bytes, original_filename: str) -> st
     async with httpx.AsyncClient(timeout=25.0) as client:
         resp = await client.post(upload_url, content=file_bytes, headers=headers)
         if resp.status_code not in (200, 201):
-            logger.error("Supabase upload failed (%s): %s", resp.status_code, resp.text)
+            logger.error("Supabase upload failed (%s) at %s: %s", resp.status_code, upload_url, resp.text)
             raise HTTPException(
                 status_code=502,
-                detail=f"Supabase upload failed ({resp.status_code}) for bucket '{bucket}': {resp.text[:180]}",
+                detail=f"Supabase upload failed ({resp.status_code}) at {upload_url}: {resp.text[:180]}",
             )
 
     return object_key
 
 
 async def generate_signed_pdf_url(storage_path: str, expires_in: int = 300) -> str:
-    base_url = settings.SUPABASE_URL.strip().rstrip("/")
+    base_url = _canonical_supabase_url()
     service_key = settings.SUPABASE_SERVICE_ROLE_KEY.strip()
     bucket = settings.SUPABASE_BUCKET.strip()
 
