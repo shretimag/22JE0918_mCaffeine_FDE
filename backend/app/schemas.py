@@ -1,8 +1,8 @@
 from __future__ import annotations
-from typing import List, Optional
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import List, Optional
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -41,18 +41,18 @@ class LineItemOut(BaseModel):
 
 
 class POUpdateRequest(BaseModel):
-    po_number: str = Field(..., min_length=1, max_length=64)
+    po_number: str = Field(default="", max_length=64)
     po_date: Optional[date] = None
     vendor_name: Optional[str] = Field(default=None, max_length=255)
     document_total_paise: Optional[int] = None
-    line_items: list[LineItemIn] = Field(default_factory=list)
+    line_items: List[LineItemIn] = Field(default_factory=list)
 
     @field_validator("po_number", mode="before")
     @classmethod
-    def clean_po_number(cls, v: str) -> str:
+    def clean_po_number(cls, v: Optional[str]) -> str:
         if isinstance(v, str):
             return v.strip()
-        return v
+        return ""
 
 
 class RejectRequest(BaseModel):
@@ -75,7 +75,7 @@ class ValidationIssue(BaseModel):
 
 class ValidationReport(BaseModel):
     is_valid: bool
-    errors: list[ValidationIssue] = Field(default_factory=list)
+    errors: List[ValidationIssue] = Field(default_factory=list)
     line_items_status: str  # "checked" | "not_checked"
     calculated_total_paise: int
     totals_match: bool
@@ -107,6 +107,7 @@ class POSummaryOut(BaseModel):
 
 class PODetailOut(POSummaryOut):
     has_pdf: bool
-    line_items: list[LineItemOut]
-    audit_logs: list[AuditLogOut]
+    extraction_warning: Optional[str] = None
+    line_items: List[LineItemOut]
+    audit_logs: List[AuditLogOut]
     validation: ValidationReport

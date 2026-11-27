@@ -1,6 +1,7 @@
 from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
+from typing import List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
@@ -19,6 +20,7 @@ from app.schemas import (
     RejectRequest,
 )
 from app.security import get_current_user, require_approver, require_creator
+from app.services.pdf_extractor import extract_po_from_pdf
 from app.services.validator import validate_po_data
 from app.services.workflow import (
     append_audit_log,
@@ -30,8 +32,13 @@ from app.storage import generate_signed_pdf_url, upload_pdf_to_storage
 
 router = APIRouter(prefix="/api/pos", tags=["purchase-orders"])
 
+UNREADABLE_WARNING = (
+    "This PDF appears to be a scanned image or has a garbled text layer and "
+    "cannot be read automatically. Please enter the PO details manually."
+)
 
-async def _load_po_with_relations(db: AsyncSession, po_id: uuid.UUID) -> PurchaseOrder | None:
+
+async def _load_po_with_relations(db: AsyncSession, po_id: uuid.UUID) -> Optional[PurchaseOrder]:
     stmt = (
         select(PurchaseOrder)
         .options(
@@ -53,7 +60,11 @@ def _assert_can_view_po(po: PurchaseOrder, user: User) -> None:
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Purchase order not found.")
 
 
-async def _serialize_po_detail(db: AsyncSession, po: PurchaseOrder) -> PODetailOut:
+async def _serialize_po_detail(
+    db: AsyncSession,
+    po: PurchaseOrder,
+    extraction_warning: Optional[str] = None,
+) -> PODetailOut:
     items_payload = [
         {
             "quantity": item.quantity,
@@ -71,9 +82,15 @@ async def _serialize_po_detail(db: AsyncSession, po: PurchaseOrder) -> PODetailO
         document_total_paise=po.document_total_paise,
         line_items=items_payload,
     )
+    warning = extraction_warning
+    if warning is None and po.extraction_method == "unreadable" and po.status == "DRAFT":
+        warning = UNREADABLE_WARNING
+
+    display_po_num = "" if po.po_number.startswith("DRAFT-UNASSIGNED-") else po.po_number
+
     return PODetailOut(
         id=po.id,
-        po_number=po.po_number,
+        po_number=display_po_num,
         po_date=po.po_date,
         vendor_name=po.vendor_name,
         document_total_paise=po.document_total_paise,
@@ -85,6 +102,7 @@ async def _serialize_po_detail(db: AsyncSession, po: PurchaseOrder) -> PODetailO
         created_at=po.created_at,
         updated_at=po.updated_at,
         has_pdf=bool(po.pdf_storage_path),
+        extraction_warning=warning,
         line_items=[LineItemOut.model_validate(item) for item in po.line_items],
         audit_logs=[
             AuditLogOut(
@@ -143,16 +161,50 @@ async def upload_po_pdf(
         )
 
     storage_path = await upload_pdf_to_storage(raw_bytes, file.filename or "po.pdf")
+    extracted = extract_po_from_pdf(raw_bytes)
 
-    # Step 3 will plug pdf_extractor.extract_po_from_pdf() here.
     temp_po_num = f"DRAFT-UNASSIGNED-{uuid.uuid4().hex[:8].upper()}"
+    extracted_po_num = (extracted.po_number or "").strip()
+
+    # Check whether the extracted PO number already exists so draft creation never crashes
+    # on the database UNIQUE constraint; validator will still flag DUPLICATE_PO on the form!
+    final_po_num = temp_po_num
+    duplicate_note = None
+    if extracted_po_num:
+        existing_stmt = select(PurchaseOrder.id).where(
+            PurchaseOrder.po_number == extracted_po_num
+        )
+        existing_res = await db.execute(existing_stmt)
+        if existing_res.scalar_one_or_none() is None:
+            final_po_num = extracted_po_num
+        else:
+            final_po_num = f"{extracted_po_num} (DUP-{uuid.uuid4().hex[:4].upper()})"
+            duplicate_note = f"Extracted PO number '{extracted_po_num}' already exists in the system."
+
+    calc_total = sum(item.line_total_paise for item in extracted.line_items)
     po = PurchaseOrder(
-        po_number=temp_po_num,
+        po_number=final_po_num,
+        po_date=extracted.po_date,
+        vendor_name=extracted.vendor_name,
+        document_total_paise=extracted.document_total_paise,
+        calculated_total_paise=calc_total,
         status="DRAFT",
-        extraction_method="text_layer",
+        extraction_method=extracted.extraction_method,
         pdf_storage_path=storage_path,
         created_by=user.id,
     )
+    for idx, item in enumerate(extracted.line_items):
+        po.line_items.append(
+            POLineItem(
+                line_order=idx + 1,
+                sku=item.sku,
+                description=item.description,
+                quantity=item.quantity,
+                unit_price_paise=item.unit_price_paise,
+                line_total_paise=item.line_total_paise,
+            )
+        )
+
     db.add(po)
     await db.flush()
     append_audit_log(
@@ -160,15 +212,16 @@ async def upload_po_pdf(
         po_id=po.id,
         actor_id=user.id,
         action="CREATED",
-        remark=f"Uploaded PDF: {file.filename or 'document.pdf'}",
+        remark=f"Uploaded PDF ({extracted.extraction_method}): {file.filename or 'document.pdf'}",
     )
     await db.commit()
 
     loaded = await _load_po_with_relations(db, po.id)
-    return await _serialize_po_detail(db, loaded)
+    warning = extracted.warning or duplicate_note
+    return await _serialize_po_detail(db, loaded, extraction_warning=warning)
 
 
-@router.get("", response_model=list[POSummaryOut])
+@router.get("", response_model=List[POSummaryOut])
 async def list_pos(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -196,7 +249,7 @@ async def list_pos(
     return [
         POSummaryOut(
             id=p.id,
-            po_number=p.po_number,
+            po_number="" if p.po_number.startswith("DRAFT-UNASSIGNED-") else p.po_number,
             po_date=p.po_date,
             vendor_name=p.vendor_name,
             document_total_paise=p.document_total_paise,
@@ -242,32 +295,35 @@ async def update_po(
             detail=f"Purchase order cannot be edited while in '{po.status}' status.",
         )
 
-    po.po_number = payload.po_number
+    po.po_number = (
+        payload.po_number
+        if payload.po_number
+        else f"DRAFT-UNASSIGNED-{uuid.uuid4().hex[:8].upper()}"
+    )
     po.po_date = payload.po_date
     po.vendor_name = payload.vendor_name.strip() if payload.vendor_name else None
     po.document_total_paise = payload.document_total_paise
 
-    po.line_items.clear()
-    await db.flush()
-
-    calc_total = 0
-    for idx, item_in in enumerate(payload.line_items):
-        po.line_items.append(
-            POLineItem(
-                line_order=idx + 1,
-                sku=item_in.sku.strip() if item_in.sku else None,
-                description=item_in.description.strip() if item_in.description else None,
-                quantity=item_in.quantity,
-                unit_price_paise=item_in.unit_price_paise,
-                line_total_paise=item_in.line_total_paise,
-            )
-        )
-        calc_total += item_in.line_total_paise
-
-    po.calculated_total_paise = calc_total
-    po.updated_at = datetime.now(timezone.utc)
-
     try:
+        po.line_items.clear()
+        await db.flush()
+
+        calc_total = 0
+        for idx, item_in in enumerate(payload.line_items):
+            po.line_items.append(
+                POLineItem(
+                    line_order=idx + 1,
+                    sku=item_in.sku.strip() if item_in.sku else None,
+                    description=item_in.description.strip() if item_in.description else None,
+                    quantity=item_in.quantity,
+                    unit_price_paise=item_in.unit_price_paise,
+                    line_total_paise=item_in.line_total_paise,
+                )
+            )
+            calc_total += item_in.line_total_paise
+
+        po.calculated_total_paise = calc_total
+        po.updated_at = datetime.now(timezone.utc)
         await db.commit()
     except IntegrityError:
         await db.rollback()
@@ -276,7 +332,7 @@ async def update_po(
             detail="PO number already exists.",
         )
 
-    reloaded = await _load_po_with_relations(db, po.id)
+    reloaded = await _load_po_with_relations(db, po_id)
     return await _serialize_po_detail(db, reloaded)
 
 
@@ -291,7 +347,7 @@ async def submit_po(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Purchase order not found.")
 
     await transition_submit_po(db, po=po, user=user)
-    reloaded = await _load_po_with_relations(db, po.id)
+    reloaded = await _load_po_with_relations(db, po_id)
     return await _serialize_po_detail(db, reloaded)
 
 
