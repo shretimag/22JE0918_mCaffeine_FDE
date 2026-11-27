@@ -187,6 +187,11 @@ export const api = {
       body: JSON.stringify({ remark }),
     }),
 
+  deletePO: (id: string) =>
+    apiFetch<{ status: string; id: string }>(`/api/pos/${id}`, {
+      method: "DELETE",
+    }),
+
   getSignedPdfUrl: (id: string) =>
     apiFetch<{ url: string; expires_in_seconds: number }>(`/api/pos/${id}/pdf-url`),
 };
