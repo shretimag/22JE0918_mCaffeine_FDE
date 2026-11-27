@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { api, API_BASE, ApiError, POSummary, User } from "@/lib/api";
+import { api, ApiError, POSummary, User } from "@/lib/api";
 import { formatIsoDateToDDMMYYYY, formatPaiseToINR, formatTimestampIST } from "@/lib/format";
 
 const TEST_USERS = [
@@ -39,6 +39,8 @@ export default function HomePage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [creatingManual, setCreatingManual] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [filter, setFilter] = useState<"ALL" | "SUBMITTED" | "DRAFT" | "APPROVED" | "REJECTED">("ALL");
 
   async function loadSessionAndData() {
@@ -106,6 +108,20 @@ export default function HomePage() {
     } finally {
       setUploading(false);
       e.target.value = "";
+    }
+  }
+
+  async function handleDeleteRow(poId: string) {
+    setActionError(null);
+    setDeletingId(poId);
+    try {
+      await api.deletePO(poId);
+      setPos((prev) => prev.filter((item) => item.id !== poId));
+      setConfirmDeleteId(null);
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : "Failed to delete Purchase Order.");
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -183,7 +199,7 @@ export default function HomePage() {
 
           <div className="mt-6 border-t border-slate-100 pt-4">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-              API: {API_BASE} • Test Logins (Password@123)
+              Quick-Fill Test Logins (Password: Password@123)
             </p>
             <div className="mt-2 grid grid-cols-2 gap-2">
               {TEST_USERS.map((tu) => (
@@ -364,6 +380,7 @@ export default function HomePage() {
                       user.is_approver &&
                       po.status === "SUBMITTED" &&
                       po.created_by !== user.id;
+                    const canDeleteRow = po.created_by === user.id && po.status === "DRAFT";
 
                     return (
                       <tr key={po.id} className="hover:bg-slate-50">
@@ -400,16 +417,47 @@ export default function HomePage() {
                           </span>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <Link
-                            href={`/pos/${po.id}`}
-                            className={`inline-block rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                              needsDecision
-                                ? "bg-amber-600 text-white hover:bg-amber-700"
-                                : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
-                            }`}
-                          >
-                            {needsDecision ? "Review & Decide" : "Open"}
-                          </Link>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <Link
+                              href={`/pos/${po.id}`}
+                              className={`inline-block rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                                needsDecision
+                                  ? "bg-amber-600 text-white hover:bg-amber-700"
+                                  : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
+                              }`}
+                            >
+                              {needsDecision ? "Review & Decide" : "Open"}
+                            </Link>
+                            {canDeleteRow && confirmDeleteId !== po.id && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(po.id)}
+                                className="rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                              >
+                                Delete
+                              </button>
+                            )}
+                            {canDeleteRow && confirmDeleteId === po.id && (
+                              <span className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={deletingId === po.id}
+                                  onClick={() => handleDeleteRow(po.id)}
+                                  className="rounded bg-rose-700 px-2 py-1 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                                >
+                                  {deletingId === po.id ? "..." : "Confirm"}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingId === po.id}
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="rounded border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                                >
+                                  Cancel
+                                </button>
+                              </span>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
