@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { api, ApiError, POSummary, User } from "@/lib/api";
+import { api, API_BASE, ApiError, POSummary, User } from "@/lib/api";
 import { formatIsoDateToDDMMYYYY, formatPaiseToINR, formatTimestampIST } from "@/lib/format";
 
 const TEST_USERS = [
@@ -183,7 +183,7 @@ export default function HomePage() {
 
           <div className="mt-6 border-t border-slate-100 pt-4">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Quick-Fill Test Logins (Password: Password@123)
+              API: {API_BASE} • Test Logins (Password@123)
             </p>
             <div className="mt-2 grid grid-cols-2 gap-2">
               {TEST_USERS.map((tu) => (

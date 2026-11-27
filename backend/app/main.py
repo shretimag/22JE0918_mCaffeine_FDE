@@ -20,11 +20,13 @@ app = FastAPI(
     redoc_url=None,
 )
 
-allowed_origins = list({settings.FRONTEND_URL, "http://localhost:3000"})
+clean_frontend = settings.FRONTEND_URL.strip().rstrip("/")
+allowed_origins = list({clean_frontend, "http://localhost:3000"})
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
+    allow_origin_regex=r"^https://22-je-0918-m-caffeine-fde.*\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

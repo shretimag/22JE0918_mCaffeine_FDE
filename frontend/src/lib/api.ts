@@ -81,12 +81,20 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-    credentials: "include",
-    cache: "no-store",
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+      credentials: "include",
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(
+      0,
+      `Cannot reach backend at ${API_BASE}. Check that NEXT_PUBLIC_API_URL is set in Vercel and Render is awake.`
+    );
+  }
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
