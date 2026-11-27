@@ -1,3 +1,4 @@
+from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from app.database import check_db_connection
